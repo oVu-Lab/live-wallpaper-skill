@@ -1,18 +1,22 @@
+<div align="center">
+
 # live-wallpaper-skill
+
+**Drop a static image in a folder. Get a 4K looping live wallpaper back.**  
+No local GPU. No After Effects. Just an AI agent doing the whole pipeline.
 
 English | [简体中文](./README_CN.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-live--wallpaper-purple.svg)](./skills/live-wallpaper/SKILL.md)
-[![Output: 4K UHD](https://img.shields.io/badge/Output-4K%20Landscape%20%26%20Portrait-ff4081.svg)](#architecture)
-[![GPU: Colab T4 + Local Vulkan](https://img.shields.io/badge/GPU-Colab%20T4%20%7C%20Local%20Vulkan-00c853.svg)](#optional-local-gpu-fallback-realesrgan-ncnn-vulkan)
+[![Release](https://img.shields.io/github/v/release/oVu-Lab/live-wallpaper-skill?style=flat-square)](https://github.com/oVu-Lab/live-wallpaper-skill/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
+[![Stars](https://img.shields.io/github/stars/oVu-Lab/live-wallpaper-skill?style=flat-square)](https://github.com/oVu-Lab/live-wallpaper-skill/stargazers)
 
-Turn any static illustration, anime artwork, or photograph into a **4K (3840×2160 landscape or 2160×3840 portrait) seamless looping live wallpaper** — fully automated by an AI Agent Skill, with **zero local GPU required**.
+</div>
 
 <table>
   <tr>
     <th width="50%">Static Base Image</th>
-    <th width="50%">4K Seamless Live Output (Preview GIF)</th>
+    <th width="50%">4K Live Output (Preview GIF)</th>
   </tr>
   <tr>
     <td width="50%"><img src="assets/demo_static.jpg" alt="Static Base Image" width="100%" /></td>
@@ -24,118 +28,147 @@ Turn any static illustration, anime artwork, or photograph into a **4K (3840×21
 
 ---
 
-## Architecture
+## Quick Start
 
-```mermaid
-flowchart LR
-    A["Static Base Image<br/>(16:9 or 9:16)"] --> B["1. Locked-Camera 720p Loop<br/>gflow-cli (omni-1.2-flash)"]
-    B --> C{"Multi-Region Visual QA<br/>Eyes · Liquids · Full Frame"}
-    C -- "Glitch / Static" --> B
-    C -- "Pass" --> D["2. Clean, Slow-Mo & Trim<br/>process_wallpaper.py"]
-    D --> E["3. Streaming 4x AI Upscale<br/>Colab T4 GPU (or Local Vulkan)"]
-    E --> F["4. 1.0s Circular Crossfade<br/>True Seamless 4K Loop"]
-    F --> G["4K_wallpaper.mp4<br/>3840x2160 / 2160x3840"]
-```
-
----
-
-## Why This Skill? (Battle-Tested Engineering)
-
-Most naive "image-to-video + upscale" workflows break in subtle ways. `live-wallpaper` encodes real production fixes directly into the skill and scripts:
-
-| Common Failure Mode | How `live-wallpaper` Solves It |
-| :--- | :--- |
-| **Melted eyes / heterochromia color swap** | Enforces `omni-1.2-flash` (avoids buggy `veo-lite`), explicitly locks asymmetric eye colors in prompts, and requires 1s-interval cropped eye QA before upscaling. |
-| **Frozen liquids or overly fast sloshing** | Prioritizes hard-to-activate liquid clauses first without negative suppressors; slows accurate-but-fast native physics cleanly via single-pass FFmpeg optical flow (`aobmc + bidir + epzs + vsbmc`). |
-| **Stiff loop seam & vanishing petals** | Trims Flow's forced pop-in/out heads & tails (`0.5s` / `1.0s`) and applies a **1.0s circular cosine crossfade** at 4K so particles loop continuously without popping. |
-| **Static corner watermarks** | Scans all 4 corners against an aspect-matched reference image, repairing detected watermarks with MAD-robust border color matching and Gaussian feathering. |
-| **Colab WebSocket drops & disk full** | Launches `colab_upscale.py` detached with a `DONE` sentinel, polls via HTTP `colab ls`, streams frames directly into FFmpeg (zero 4K PNG disk I/O), and auto-tiles on CUDA OOM. |
-| **Portrait wallpapers squashed to 16:9** | Auto-detects orientation end-to-end (`16:9` → `3840×2160`, `9:16` → `2160×3840`) across `gflow`, Colab, and local fallback. |
-
----
-
-## Quick Install
-
-Install the skill directly into your AI coding agent environment:
+Install the skill into your coding agent (Antigravity, Claude Code, Codex, Cursor, etc.):
 
 ```bash
 npx skills add oVu-Lab/live-wallpaper-skill
 ```
 
-Compatible with **Antigravity**, **Claude Code**, **Codex**, **Cursor**, and any agent supporting the open Agent Skills specification.
+Drop any `.png` / `.jpg` / `.webp` wallpaper into a folder and tell your agent:
+
+```text
+Use the live-wallpaper skill to turn ./wallpaper.png into a 4K live wallpaper.
+```
+
+That's it. It handles aspect ratio (`16:9` desktop or `9:16` phone), animation, visual QA, watermark cleanup, free Colab T4 4K upscaling, and loop smoothing on its own.
 
 ---
 
-## Prerequisites, Companion Skills & Optional Tools
+## Why I built this
 
-### 1. System Tools & Python Dependencies
+I tried turning a favorite anime illustration into a 4K desktop wallpaper with raw AI tools. Here's what went wrong:
 
-- **FFmpeg / FFprobe** (5.0+ recommended):
-  ```bash
-  # macOS (Homebrew)
-  brew install ffmpeg
-  ```
-- **Python 3 image processing packages** (used by `scripts/process_wallpaper.py`):
-  ```bash
-  pip install opencv-python numpy
-  ```
+1. **`veo-lite` melted her eye** every time she blinked, and turned her heterochromia into pink soup.
+2. **Floating petals popped out of existence** right before the end frame because start/end-frame locking forces a hard snap back to the original image.
+3. **Wine inside the glass either froze completely or sloshed like a washing machine.**
+4. **Colab's WebSocket died 8 minutes into 4K upscaling**, leaving a corrupted `.mp4` with no `moov atom`.
 
-### 2. Companion Skill & CLI: `ffroliva/gflow-cli` (Required)
+Every single one of those headaches is now handled automatically inside [`SKILL.md`](./skills/live-wallpaper/SKILL.md) and two self-contained Python scripts.
 
-This skill delegates 720p locked-camera animation to [`ffroliva/gflow-cli`](https://github.com/ffroliva/gflow-cli). Install both the CLI and (optionally) its companion agent skill so your agent knows all `gflow` flags and auth recovery flows:
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Static Image<br/>16:9 or 9:16"] --> B["gflow-cli<br/>omni-1.2-flash 720p"]
+    B --> C{"1s Visual QA<br/>Eyes · Liquids · Frame"}
+    C -- "Glitch / Dead" --> B
+    C -- "Clean" --> D["process_wallpaper.py<br/>4-Corner Patch · Slow-Mo · Trim"]
+    D --> E["Colab T4 GPU<br/>Streaming 4x Real-ESRGAN"]
+    E --> F["1.0s Circular Crossfade<br/>Silent 4K .mp4"]
+```
+
+- **Locks the camera, animates what matters** — forces `omni-1.2-flash` at native 720p (never `veo-lite`), puts hard-to-trigger micro-motions (liquids, embers, wings) first in the prompt, and inspects cropped eye/prop frames before spending GPU time.
+- **Real motion, never fake warps** — if the AI's liquid physics looks accurate but slightly fast, it runs a single-pass FFmpeg optical-flow slow-mo (`aobmc + bidir + epzs`) instead of distorted shader hacks.
+- **Actually smooth loops** — trims the stiff pop-in/out tails and blends a 1.0s circular cosine crossfade at 4K so petals and hair don't teleport at the seam.
+- **Free 4K upscaling without WebSocket crashes** — runs `colab_upscale.py` detached on a free Colab T4 GPU, pipes 4K frames straight into FFmpeg (no giant 4K PNG dump on disk, 2–3x faster), polls via HTTP `colab ls`, and auto-tiles on CUDA OOM.
+- **Landscape & portrait ready** — auto-outputs `3840×2160` for desktop monitors and `2160×3840` for vertical displays / phones.
+
+---
+
+## Setup (One-Time)
+
+### 1. Local tools
+```bash
+# macOS
+brew install ffmpeg
+pip install opencv-python numpy
+```
+
+### 2. Google Flow CLI + companion skill (`ffroliva/gflow-cli`)
+Drives the 720p animation step. Installing the companion skill too is recommended so your agent knows every `gflow` flag and auth recovery command:
 
 ```bash
-# Install the gflow CLI + Playwright Chromium
 uv tool install gflow-cli
 uvx --from gflow-cli playwright install chromium
+npx skills add ffroliva/gflow-cli   # optional companion skill
 
-# (Recommended) Install the companion gflow-cli agent skill
-npx skills add ffroliva/gflow-cli
-
-# Sign in once with your Google Flow account and verify
 gflow auth login
 gflow auth status
 ```
 
-### 3. Google Colab CLI (Recommended for Free Cloud T4 GPU)
-
-Cloud 4K upscaling runs on a free Google Colab T4 GPU via `google-colab-cli`:
-
+### 3. Google Colab CLI (free cloud T4 GPU)
 ```bash
 uv tool install google-colab-cli
 ```
+> **Heads up:** Open [colab.research.google.com](https://colab.research.google.com/) in your browser once, sign in, and accept the Terms of Service first—otherwise CLI session creation fails.
 
-> **Important Gotcha**: Before running `colab` CLI commands for the first time, open [Google Colab](https://colab.research.google.com/) in your browser, sign in, and accept the Terms of Service. Skipping this causes CLI session creation to fail.
-
-Verify host authorization:
-
+Then verify:
 ```bash
 colab sessions
-# If unauthenticated, fall back to ADC:
+# or if prompted for auth:
 colab --auth=adc sessions
 ```
 
-### 4. Optional Local GPU Fallback: `realesrgan-ncnn-vulkan`
+---
 
-If you want offline 4K upscaling (Apple Silicon / AMD / NVIDIA Vulkan) when Colab quota is unavailable:
+<details>
+<summary><b>Optional: Local GPU fallback (<code>realesrgan-ncnn-vulkan</code>)</b> — offline / Apple Silicon / AMD / NVIDIA</summary>
 
-1. Download the latest `realesrgan-ncnn-vulkan` release from [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases) (e.g. `realesrgan-ncnn-vulkan-v0.2.0-macos.zip`).
-2. Extract it into `tools/realesrgan-ncnn-vulkan/` so the binary sits at `tools/realesrgan-ncnn-vulkan/realesrgan-ncnn-vulkan` alongside its `models/` folder.
-3. On macOS, grant execution permission if needed:
+Don't want to use Colab or out of free GPU quota? Drop `realesrgan-ncnn-vulkan` into `tools/`:
+
+1. Grab the latest build from [xinntao/Real-ESRGAN Releases](https://github.com/xinntao/Real-ESRGAN/releases) (e.g. `realesrgan-ncnn-vulkan-v0.2.0-macos.zip`).
+2. Unzip it to `tools/realesrgan-ncnn-vulkan/` so the binary is at `tools/realesrgan-ncnn-vulkan/realesrgan-ncnn-vulkan` next to its `models/` folder.
+3. On macOS:
    ```bash
    chmod +x tools/realesrgan-ncnn-vulkan/realesrgan-ncnn-vulkan
    ```
 
----
+</details>
 
-## Repository Structure
+<details>
+<summary><b>Optional: Power-user prompt template</b> — full manual control over every stage</summary>
+
+```text
+Load the live-wallpaper skill, check the base image orientation (16:9 or 9:16), and run the full pipeline:
+
+1. Generate `flow_720p.mp4` via `gflow video i2v` using `--model omni-1.2-flash --resolution 720p --duration 8` (never `veo-lite`). Put hard-to-activate micro-motions (liquids, water, embers, creatures) first in the prompt, lock eye colors during blinking, and keep particles away from the face.
+2. Inspect 1s-interval crops (eyes/face, key props, full frame). Reroll at 720p if anything looks dead or glitched. If motion is accurate but slightly fast, slow it down with `--slow-factor 1.5` or `1.6`.
+3. Run `scripts/process_wallpaper.py --trim-start 0.5 --trim-end 1.0 --skip-upscale` to clean any corner watermark, strip audio, and export `clean_720p.mp4`.
+4. On host permissions, upload `clean_720p.mp4` and `scripts/colab_upscale.py` to a Colab T4 runtime, launch detached (`&& touch /content/DONE`), poll with `colab ls`, download `4K_raw.mp4`, and stop the runtime.
+5. Run `scripts/process_wallpaper.py --video 4K_raw.mp4 --loop-crossfade 1.0 --clean-out 4K_wallpaper.mp4 --skip-clean --skip-upscale`, verify 4K decode with `ffprobe` + `ffmpeg`, and clean up temp files.
+```
+
+</details>
+
+<details>
+<summary><b>macOS desktop setup (<code>.mov</code> remux)</b></summary>
+
+Lossless 1-second remux to `.mov`:
+```bash
+ffmpeg -i 4K_wallpaper.mp4 -c copy -movflags +faststart 4K_wallpaper.mov
+```
+
+Or hardware-encoded HEVC `.mov` (smaller file, low CPU playback):
+```bash
+ffmpeg -i 4K_wallpaper.mp4 -c:v hevc_videotoolbox -q:v 65 -tag:v hvc1 -movflags +faststart -an 4K_wallpaper.mov
+```
+
+Load into **LiveWall**, **VideoPaper**, **iWall**, or **Aerial**.
+
+</details>
+
+<details>
+<summary><b>Repo layout</b></summary>
 
 ```text
 .
 ├── LICENSE
 ├── README.md
 ├── README_CN.md
-├── .gitignore
 ├── assets/
 │   ├── demo_static.jpg
 │   └── demo_live.gif
@@ -143,56 +176,12 @@ If you want offline 4K upscaling (Apple Silicon / AMD / NVIDIA Vulkan) when Cola
     └── live-wallpaper/
         ├── SKILL.md
         └── scripts/
-            ├── colab_upscale.py       # Zero-dependency streaming PyTorch 4x upscaler (4K landscape/portrait)
-            └── process_wallpaper.py   # 4-corner watermark repair, optical-flow slow-mo, trim & circular crossfade
+            ├── colab_upscale.py       # Streaming PyTorch 4x upscaler (landscape & portrait 4K)
+            └── process_wallpaper.py   # 4-corner patch, optical-flow slow-mo, trim & circular crossfade
 ```
+
+</details>
 
 ---
 
-## Usage
-
-### One-Liner
-
-Place your static image (`.png`, `.jpg`, `.jpeg`, or `.webp`) in your working directory and tell your agent:
-
-```text
-Use the live-wallpaper skill to turn ./wallpaper.png into a 4K seamless looping live wallpaper.
-```
-
-### Zero-Config Super Prompt
-
-Copy and paste this prompt for full end-to-end execution with orientation detection, multi-region QA, detached Colab execution, and seamless 4K crossfading:
-
-```text
-Load the live-wallpaper skill, detect the static base image and its orientation (16:9 or 9:16) in the target directory, and run the full 4K seamless looping live wallpaper pipeline:
-
-1. Generate a 720p start/end-frame locked loop `flow_720p.mp4` via `gflow video i2v` using `--model omni-1.2-flash --resolution 720p --duration 8` (never `veo-lite`). Put hard-to-activate micro-motions (liquids, water, embers, secondary creatures) first in the prompt with steady positive cadence, protect eye colors during blinking, and keep particles away from faces.
-2. Extract 1s-interval cropped grids (eyes/face, key props/liquids, full frame) for visual QA. Reroll at 720p if any artifact or dead motion appears. If native motion is physically accurate but slightly fast, apply single-pass optical-flow slow-mo (`--slow-factor 1.5` or `1.6`).
-3. Run `scripts/process_wallpaper.py --trim-start 0.5 --trim-end 1.0 --skip-upscale` to repair any static corner watermarks, strip audio, and trim stiff start/end frames into `clean_720p.mp4`.
-4. Execute all `colab` CLI commands with host permissions. Upload `clean_720p.mp4` and `scripts/colab_upscale.py` to a Colab T4 GPU runtime, launch `colab_upscale.py` detached with `&& touch /content/DONE`, poll via HTTP `colab ls`, download `4K_raw.mp4`, and stop the Colab runtime.
-5. Run `scripts/process_wallpaper.py --video 4K_raw.mp4 --loop-crossfade 1.0 --clean-out 4K_wallpaper.mp4 --skip-clean --skip-upscale` for a true seamless 4K loop, verify with `ffprobe` and full `ffmpeg` decode, and clean up all temporary files.
-```
-
----
-
-## macOS Setup
-
-To use `4K_wallpaper.mp4` as a desktop live wallpaper on macOS, remux it losslessly into `.mov` in one second:
-
-```bash
-ffmpeg -i 4K_wallpaper.mp4 -c copy -movflags +faststart 4K_wallpaper.mov
-```
-
-For hardware-encoded HEVC `.mov`:
-
-```bash
-ffmpeg -i 4K_wallpaper.mp4 -c:v hevc_videotoolbox -q:v 65 -tag:v hvc1 -movflags +faststart -an 4K_wallpaper.mov
-```
-
-Load `4K_wallpaper.mov` (or `4K_wallpaper.mp4`) into lightweight macOS live wallpaper tools such as **LiveWall**, **VideoPaper**, or **iWall**.
-
----
-
-## License
-
-Released under the [MIT License](./LICENSE).
+If this saved you an evening of fighting video models and FFmpeg flags, a ⭐ star helps others find it. Released under the [MIT License](./LICENSE).
