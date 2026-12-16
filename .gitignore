@@ -1,0 +1,45 @@
+# System & Editor
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Agent local state & locks
+skills-lock.json
+.agents/
+
+# Security: credentials, keys, and tokens
+*credentials*.json
+adc.json
+.env
+.env.*
+*.key
+*.token
+*.pem
+
+# Large local binaries & model weights
+tools/
+*.pth
+*.param
+*.bin
+*.onnx
+*.safetensors
+
+# Local working directories & media assets
+/process_wallpaper.py
+tmp/
+Wallpapers/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.png
+*.jpg
+*.jpeg
+*.webp
