@@ -1,40 +1,59 @@
 ---
 name: live-wallpaper
-description: Automatically turn a static image into a 4K seamless looping live wallpaper (gflow animation + watermark removal + Colab T4 upscaling).
+description: Automatically turn any landscape or portrait static image into a 4K seamless looping live wallpaper (gflow omni-1.2-flash animation + multi-region QA + watermark removal + Colab T4 streaming 4x upscaling + circular crossfade).
 ---
 
 # 4K Seamless Looping Live Wallpaper Pipeline
 
-Detect the base image (`.png`/`.jpg`/`.jpeg`/`.webp`) in the target directory and run the following steps sequentially, reporting brief progress after each step:
+Detect the base image (`.png`/`.jpg`/`.jpeg`/`.webp`) in the target directory and execute the following steps sequentially, reporting brief progress after each step:
+
+## 0. Preflight & Orientation Detection
+- Check image dimensions first:
+  - **Landscape (`width >= height`)**: use `--aspect 16:9` in `gflow` and target `3840×2160` 4K.
+  - **Portrait (`height > width`)**: use `--aspect 9:16` in `gflow` and target `2160×3840` 4K.
+- Verify Flow session once via `gflow auth status` (if expired, run `gflow auth renew`; if revoked, ask the user to sign in with `gflow auth login`).
+- **Concurrency rule**: Never launch two `gflow` commands in parallel on the same profile (causes Chromium profile-lock crashes / `BrowserSessionClosedError`).
 
 ## 1. Generate 720p Looping Motion (`gflow-cli`)
-- Visually inspect the base image for animatable elements (eyes, wings, hair strands, fabric hem, liquids, particles/lighting).
-- Set the base image as both Start Frame and End Frame, forcing native 720p output as `flow_720p.mp4` (disable cloud upscaling). **Always use `--model omni-1.2-flash --resolution 720p --duration 8`** (never use `veo-lite`, which causes severe eye/face/pixel artifacts; 8s duration prevents rushed motion).
-- Prompt template:
-  `Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, rich lively natural motion: <insert vivid local motion details>.`
-- **Omni Motion, Loop & Artifact Prevention Rules**:
-  - **Avoid overly conservative dampeners on Omni**: `omni-1.2-flash` tends to freeze secondary elements if over-dampened. Use active, steady cadence wording (`steady continuous rhythmic motion throughout the entire clip`, `flowing continuously`, `smoothly and rhythmically flapping`) for hair, clothing, creatures, and background particles—avoid stacking weak modifiers like `very slow`, `faint`, or `a few`.
-  - **Liquid calibration & prompt ordering**: Video models weight earlier motion clauses much more heavily. Put hard-to-activate elements (like wine/liquids in glasses or bottles) **first** in the motion list using concrete positive wording (`visibly sloshing and swaying gently back and forth with natural liquid surface ripples`), and avoid negative suppressors (`without warping or splashing`) which cause Omni to freeze the liquid. If native AI liquid motion is physically accurate but slightly too fast, slow the whole 720p clip down cleanly in a single pass via FFmpeg motion-compensated interpolation (`setpts=1.6*PTS,minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:me=epzs:mb_size=16:search_param=32:vsbmc=1:scd=fdiff`) before 4K upscaling rather than applying fake pixel-warp shaders.
-  - **Clean eye blinking & heterochromia protection**: Include `calm natural eye blinking strictly preserving heterochromia eye colors (<specify each eye's exact color>, zero color shifting)`. Always check eye crops during blinks; if eye colors bleed or swap, reroll or lock eye LAB chroma (`a, b`) while keeping lightness (`L`).
-  - **True seamless looping (fix end-frame particle vanishing)**: Locking Start Frame and End Frame often causes Flow to abruptly fade out or delete spawned particles right before the end frame. Trim the stiff head/tail (~0.5s start, ~1.0s end) and apply a **1.0s circular cosine crossfade** (blending tail into head) for a genuine seamless loop.
-  - **Keep particles away from the face**: Prompt `rose petals/feathers drifting steadily across the outer background edges away from the face` so foreground particles do not smear across facial features.
-  - **Reroll before upscaling**: AI video diffusion is stochastic—never send a 720p clip to Colab 4K if liquid motion, blinking cadence, or creature movement looks dead, erratic, or glitched. Reroll at 720p first until the multi-region QA passes.
-- **Multi-Region QA Self-Check**: Extract frames every 1s (0s to end) and inspect: (1) a tight crop of both eyes to confirm blinking recovers cleanly with **zero pupil melting or eye color drift**, (2) crops of liquids/key props for calm, visible, non-splashy motion, and (3) full frames + loop seam for steady peripheral and creature movement without abrupt particle disappearance.
+- Visually inspect the base image for animatable elements (eyes, hair, fabric, wings/creatures, contained liquids/water, flames/lighting, background particles).
+- **Model & command**: Set the base image as both `--initial-frame` and `--end-frame`, forcing native 720p output to `flow_720p.mp4` (disable cloud upscaling):
+  - **Always use `--model omni-1.2-flash --resolution 720p --duration 8`** (or `--duration 10` for slower pacing).
+  - **Never use `veo-lite`** (causes eye melting, facial distortion, and foreground pixel smears).
+  - **Avoid `gflow video edit`** on migrated `flow.google.com` hosts (prone to hanging indefinitely after `model_picker_absent_after_attach`); iterate with `gflow video i2v` instead.
+- **Hung/pending recovery**: If `gflow video i2v` stalls past ~4 min, stop it and check `gflow data media <MEDIA_ID> --check -o json` before retrying—if Flow already finished rendering, retrieve it with `gflow download` instead of spending extra credits.
+- **Prompt template**:
+  `Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, steady continuous rhythmic motion: <ordered motion clauses>.`
+- **Motion Quality & Artifact Prevention Rules**:
+  - **Prompt clause ordering**: Video models weight earlier clauses much more heavily. Put **hard-to-activate micro-motions** (contained liquids, water ripples, subtle embers, secondary creatures) **first** in the motion list, before hair/fabric/particles.
+  - **Positive cadence wording, no negative suppressors**: `omni-1.2-flash` freezes secondary elements if over-dampened. Use steady positive cadence (`steady continuous rhythmic motion`, `flowing continuously`, `visibly sloshing and swaying gently back and forth`). Avoid stacking weak dampeners (`very slow`, `faint`, `a few`) or negative suppressors (`without warping or splashing`).
+  - **Clean eye blinking & heterochromia protection**: For characters, include `calm natural eye blinking strictly preserving exact eye shape and colors (<explicitly name asymmetric/heterochromia eye colors if present>, zero color shifting)`.
+  - **Keep particles away from faces**: Prompt petals, snow, feathers, or sparks `drifting steadily along the outer background edges away from the face` to avoid pixel smears across skin/eyes.
+  - **Slow down accurate-but-fast native motion via single-pass optical flow**: Never apply fake 2D sine-wave warping or local mask speed hacks to liquids. If Flow generates physically accurate motion that is slightly too fast, slow the entire 720p clip down in a single pass with `scripts/process_wallpaper.py --slow-factor 1.5` (or `1.6`) before 4K upscaling.
+- **Multi-Region Visual QA (Mandatory Before 4K)**:
+  - Extract frames every 1s (`0s` to end) and visually inspect cropped grids of: (1) eyes/face (clean blink recovery, zero pupil melting or color drift), (2) liquids/key props (real internal motion—never trust raw ROI pixel-diff MAD alone, as passing wings/petals cause false positives), and (3) full frames (locked camera, lively secondary motion).
+  - AI video diffusion is stochastic—never spend Colab GPU time on a dead, erratic, or glitched 720p clip. Reroll at 720p until QA passes.
 
-## 2. Watermark Detection & Removal (`scripts/process_wallpaper.py`)
-- Run `scripts/process_wallpaper.py` (with `--skip-upscale`) to compare the four corners of `flow_720p.mp4` against the base image:
-  `python3 scripts/process_wallpaper.py --video <flow_720p.mp4> --ref <base_image> --clean-out <clean_720p.mp4> --skip-upscale`
-- If a watermark is detected, scale the base image, match colors, and patch with a Gaussian-feathered mask to export `clean_720p.mp4`; otherwise copy the stream losslessly as `clean_720p.mp4`.
+## 2. Watermark Removal, Trim & Seamless Prep (`scripts/process_wallpaper.py`)
+- Run `scripts/process_wallpaper.py --skip-upscale` to detect/repair static corner watermarks (all 4 corners), strip ambient audio (`-an`), optionally apply single-pass optical-flow slow-mo (`--slow-factor`), and trim Flow's stiff pop-in/out heads and tails (`--trim-start 0.5 --trim-end 1.0`) where spawned particles abruptly appear/vanish:
+  `python3 scripts/process_wallpaper.py --video <flow_720p.mp4> --ref <base_image> --clean-out <clean_720p.mp4> --trim-start 0.5 --trim-end 1.0 --skip-upscale`
+- If a static corner watermark is detected, it repairs every affected corner with aspect-matched reference alignment, MAD-robust border color matching, and Gaussian feathering; otherwise it copies/trims cleanly without touching animated corners.
 
 ## 3. 4x Upscaling to 4K (Colab T4 GPU First, Local Fallback)
 - **Host Permission**: Execute all `colab` commands with **host** permissions (never inside a sandbox).
 - **Check Connection**: Run `colab sessions` on the host (fall back to `colab --auth=adc sessions` if unauthenticated).
-- **Option A (Colab Cloud)**: Provision a T4 GPU runtime, upload `clean_720p.mp4` and `scripts/colab_upscale.py` to `/content/`. To prevent long `colab exec` WebSocket disconnects from killing upscaling mid-run, launch `colab_upscale.py` detached (`subprocess.Popen("python3 -u /content/colab_upscale.py --input /content/clean_720p.mp4 --output /content/4K_wallpaper.mp4 --model <realesr-animevideov3 | realesrgan-x4plus> > /content/upscale.log 2>&1 && touch /content/DONE", shell=True)`) and poll completion via HTTP `colab ls -s <session> /content` until `DONE` appears. Then download `4K_wallpaper.mp4` back to the base image directory.
-- **Option B (Local Fallback)**: Only when Colab quota is insufficient or connection fails, run `scripts/process_wallpaper.py` with host permissions (using local `tools/realesrgan-ncnn-vulkan`) for frame extraction, 4x upscaling, and H.264 `yuv420p` (CRF 16) encoding.
+- **Option A (Colab Cloud — WebSocket-Safe Detached Execution)**:
+  - Provision a T4 GPU runtime (`colab new -s <session> --gpu T4`), upload `clean_720p.mp4` and `scripts/colab_upscale.py` to `/content/`.
+  - Launch `colab_upscale.py` **detached** so long `colab exec` WebSocket disconnects never kill upscaling mid-run (note: `colab_upscale.py` streams directly to FFmpeg with zero disk-frame buildup, auto-detects landscape/portrait 4K, and auto-tiles on CUDA OOM):
+    `printf 'import subprocess\nsubprocess.Popen("python3 -u /content/colab_upscale.py --input /content/clean_720p.mp4 --output /content/4K_raw.mp4 --model <realesr-animevideov3 | realesrgan-x4plus> > /content/upscale.log 2>&1 && touch /content/DONE", shell=True)\n' | colab exec -s <session> --timeout 60`
+  - Poll completion via HTTP **`colab ls -s <session> /content`** until `DONE` appears (never poll via `colab exec`, which can hang on WebSocket reconnects).
+  - Download `/content/4K_raw.mp4` to the base image directory, verify it decodes cleanly, and immediately run `colab stop -s <session>`.
+- **Option B (Local Fallback)**: Only when Colab quota is unavailable or connection fails, run `scripts/process_wallpaper.py` with host permissions (using local `tools/realesrgan-ncnn-vulkan`) for 4x upscaling.
 
-## 4. Verification & Cleanup
-- Verify `4K_wallpaper.mp4` is 3840×2160 with zero decode errors using `ffprobe`.
-- Remove temporary frames in `tmp/`, `flow_720p.mp4`, and `clean_720p.mp4` (**never delete `tools/`, `scripts/`, or the original base image**).
-- Stop and release the Colab runtime to save GPU quota.
+## 4. 4K Seamless Crossfade, Verification & Cleanup
+- Apply a **1.0s circular cosine crossfade** at 4K (`--loop-crossfade 1.0`) to eliminate any remaining loop seam stiffness:
+  `python3 scripts/process_wallpaper.py --video <4K_raw.mp4> --loop-crossfade 1.0 --clean-out <4K_wallpaper.mp4> --skip-clean --skip-upscale`
+- Verify `4K_wallpaper.mp4` with both `ffprobe` (`3840×2160` landscape or `2160×3840` portrait, `h264`, `yuv420p`) and full-stream decode (`ffmpeg -v error -i <4K_wallpaper.mp4> -f null -`) for zero errors (`moov atom` intact) BEFORE deleting intermediates.
+- Clean up `tmp/`, `flow_720p*.mp4`, `clean_720p*.mp4`, and `4K_raw.mp4` (**never delete `tools/`, `scripts/`, or the original base image**).
+- Ensure the Colab runtime is stopped (`colab sessions` shows no stray sessions).
 
 Always report progress in the user's conversation language.

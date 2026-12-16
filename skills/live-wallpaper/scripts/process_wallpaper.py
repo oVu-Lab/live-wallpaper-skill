@@ -97,16 +97,15 @@ def sample_video_frames(video_path: Path, total_frames: int, num_samples: int = 
     return frames
 
 
-def detect_corner_watermark(
+def detect_corner_watermarks(
     frames: list[np.ndarray],
     ref_bgr: np.ndarray,
     std_thresh: float = 6.5,
     diff_thresh: float = 24.0,
-) -> Optional[tuple[int, int, int, int]]:
+) -> list[tuple[int, int, int, int]]:
     """
-    Detect a static corner watermark by comparing the temporal median frame against the clean reference.
-    Scans bottom-right first, then bottom-left, top-right, and top-left.
-    Returns (x1, y1, x2, y2) bounding box or None if no static watermark is present.
+    Detect static corner watermarks by comparing the temporal median frame against the clean reference.
+    Scans all four corners (bottom-right, bottom-left, top-right, top-left) and returns all detected boxes.
     """
     stack = np.stack(frames, axis=0).astype(np.float32)
     med = np.median(stack, axis=0)
@@ -124,6 +123,7 @@ def detect_corner_watermark(
 
     kernel_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
     kernel_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    detected: list[tuple[int, int, int, int]] = []
 
     for name, (cx1, cy1, cx2, cy2) in corners:
         c_diff = diff[cy1:cy2, cx1:cx2]
@@ -153,14 +153,14 @@ def detect_corner_watermark(
                 f"[Watermark Detector] Detected static watermark in {name}: "
                 f"bbox=({x1}, {y1}, {x2}, {y2}), area={total_area}px"
             )
-            return (x1, y1, x2, y2)
+            detected.append((x1, y1, x2, y2))
+        else:
+            print(
+                f"[Watermark Detector] {name}: no compact static watermark found "
+                f"(static diff px={int((raw_mask > 0).sum())}, grouped components={num_labels - 1})"
+            )
 
-        print(
-            f"[Watermark Detector] {name}: no compact static watermark found "
-            f"(static diff px={int((raw_mask > 0).sum())}, grouped components={num_labels - 1})"
-        )
-
-    return None
+    return detected
 
 
 def compute_border_color_match(
@@ -235,6 +235,22 @@ def build_feathered_mask(
     return alpha[:, :, None], ring_mask
 
 
+def center_crop_to_aspect(img: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Center-crop image to match target aspect ratio before resizing so corners align with Flow output."""
+    ih, iw = img.shape[:2]
+    src_ar = iw / max(1, ih)
+    dst_ar = target_w / max(1, target_h)
+    if abs(src_ar - dst_ar) < 1e-3:
+        return img
+    if src_ar > dst_ar:
+        new_w = max(1, int(round(ih * dst_ar)))
+        x0 = (iw - new_w) // 2
+        return img[:, x0 : x0 + new_w]
+    new_h = max(1, int(round(iw / dst_ar)))
+    y0 = (ih - new_h) // 2
+    return img[y0 : y0 + new_h, :]
+
+
 def run_clean_base_patch(
     video_path: Path,
     ref_path: Path,
@@ -243,11 +259,12 @@ def run_clean_base_patch(
     crf: int = 12,
     feather_px: int = 14,
     ring_px: int = 18,
+    keep_audio: bool = False,
 ) -> bool:
     """
-    Step 1: Detect watermark, align reference, match border color/luminance,
-    apply Gaussian-feathered patch per frame, and output clean 720p MP4.
-    Returns True if patching was applied, False if video was already clean (remuxed losslessly).
+    Step 1: Detect all static corner watermarks, align aspect-matched reference, match border color/luminance,
+    apply Gaussian-feathered patches per frame, and output clean 720p MP4.
+    Returns True if patching was applied, False if video was already clean.
     """
     info = probe_video(video_path)
     w, h = info["width"], info["height"]
@@ -257,35 +274,37 @@ def run_clean_base_patch(
     if ref_raw is None:
         raise RuntimeError(f"Failed to read reference image: {ref_path}")
 
-    interp = cv2.INTER_AREA if (ref_raw.shape[1] >= w and ref_raw.shape[0] >= h) else cv2.INTER_LANCZOS4
-    ref_resized = cv2.resize(ref_raw, (w, h), interpolation=interp)
+    ref_cropped = center_crop_to_aspect(ref_raw, w, h)
+    interp = cv2.INTER_AREA if (ref_cropped.shape[1] >= w and ref_cropped.shape[0] >= h) else cv2.INTER_LANCZOS4
+    ref_resized = cv2.resize(ref_cropped, (w, h), interpolation=interp)
 
     samples = sample_video_frames(video_path, info["nb_frames"], num_samples=24)
     ref_aligned, shift = align_reference(ref_resized, samples[0])
     print(f"[Step 1] Reference aligned to video resolution {w}x{h} with shift dx={shift[0]}, dy={shift[1]}")
 
-    if patch_box is None:
-        patch_box = detect_corner_watermark(samples, ref_aligned)
+    boxes = [patch_box] if patch_box is not None else detect_corner_watermarks(samples, ref_aligned)
 
-    if patch_box is None:
+    if not boxes:
         print("[Step 1] No static watermark detected in any corner. Copying stream losslessly without altering animated corners.")
-        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(video_path), "-c", "copy", "-movflags", "+faststart", str(out_path)]
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(video_path), "-c:v", "copy"]
+        cmd += (["-c:a", "copy"] if (keep_audio and info["has_audio"]) else ["-an"])
+        cmd += ["-movflags", "+faststart", str(out_path)]
         subprocess.check_call(cmd)
         return False
 
-    x1, y1, x2, y2 = patch_box
     margin = feather_px + ring_px
-    rx1 = max(0, x1 - margin)
-    ry1 = max(0, y1 - margin)
-    rx2 = min(w, x2 + margin)
-    ry2 = min(h, y2 + margin)
-    roi_w, roi_h = rx2 - rx1, ry2 - ry1
-    inner_rect = (x1 - rx1, y1 - ry1, x2 - rx1, y2 - ry1)
-
-    alpha, ring_mask = build_feathered_mask(roi_h, roi_w, inner_rect, feather_px=feather_px)
-    ref_roi = ref_aligned[ry1:ry2, rx1:rx2]
-
-    print(f"[Step 1] Patching region ({x1}, {y1}, {x2}, {y2}) with ROI ({rx1}, {ry1}, {rx2}, {ry2}), feather={feather_px}px")
+    patch_specs = []
+    for x1, y1, x2, y2 in boxes:
+        rx1 = max(0, x1 - margin)
+        ry1 = max(0, y1 - margin)
+        rx2 = min(w, x2 + margin)
+        ry2 = min(h, y2 + margin)
+        roi_w, roi_h = rx2 - rx1, ry2 - ry1
+        inner_rect = (x1 - rx1, y1 - ry1, x2 - rx1, y2 - ry1)
+        alpha, ring_mask = build_feathered_mask(roi_h, roi_w, inner_rect, feather_px=feather_px)
+        ref_roi = ref_aligned[ry1:ry2, rx1:rx2]
+        patch_specs.append((rx1, ry1, rx2, ry2, alpha, ring_mask, ref_roi))
+        print(f"[Step 1] Patching region ({x1}, {y1}, {x2}, {y2}) with ROI ({rx1}, {ry1}, {rx2}, {ry2}), feather={feather_px}px")
 
     ffmpeg_cmd = [
         "ffmpeg",
@@ -304,13 +323,11 @@ def run_clean_base_patch(
         info["fps_str"],
         "-i",
         "-",
-        "-i",
-        str(video_path),
-        "-map",
-        "0:v:0",
     ]
-    if info["has_audio"]:
-        ffmpeg_cmd += ["-map", "1:a:0", "-c:a", "copy"]
+    if keep_audio and info["has_audio"]:
+        ffmpeg_cmd += ["-i", str(video_path), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy"]
+    else:
+        ffmpeg_cmd += ["-map", "0:v:0", "-an"]
     ffmpeg_cmd += [
         "-c:v",
         "libx264",
@@ -335,10 +352,11 @@ def run_clean_base_patch(
             ok, frame = cap.read()
             if not ok:
                 break
-            frame_roi = frame[ry1:ry2, rx1:rx2]
-            matched_ref = compute_border_color_match(frame_roi, ref_roi, ring_mask)
-            blended = (alpha * matched_ref.astype(np.float32) + (1.0 - alpha) * frame_roi.astype(np.float32)).astype(np.uint8)
-            frame[ry1:ry2, rx1:rx2] = blended
+            for rx1, ry1, rx2, ry2, alpha, ring_mask, ref_roi in patch_specs:
+                frame_roi = frame[ry1:ry2, rx1:rx2]
+                matched_ref = compute_border_color_match(frame_roi, ref_roi, ring_mask)
+                blended = (alpha * matched_ref.astype(np.float32) + (1.0 - alpha) * frame_roi.astype(np.float32)).astype(np.uint8)
+                frame[ry1:ry2, rx1:rx2] = blended
             proc.stdin.write(frame.tobytes())
             frame_idx += 1
     finally:
@@ -350,6 +368,120 @@ def run_clean_base_patch(
 
     print(f"[Step 1] Wrote {frame_idx} cleaned frames to {out_path}")
     return True
+
+
+def run_slow_and_trim(
+    src_video: Path,
+    out_video: Path,
+    slow_factor: float = 1.0,
+    trim_start: float = 0.0,
+    trim_end: float = 0.0,
+    crf: int = 12,
+    keep_audio: bool = False,
+) -> None:
+    """Apply optional single-pass optical-flow slow-motion and head/tail trimming via FFmpeg."""
+    info = probe_video(src_video)
+    fps = info["fps"]
+    vf_parts = []
+    if slow_factor > 1.0 + 1e-3:
+        vf_parts.append(
+            f"setpts={slow_factor:.4f}*PTS,"
+            f"minterpolate=fps={int(round(fps))}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:me=epzs:mb_size=16:search_param=32:vsbmc=1:scd=fdiff"
+        )
+    if trim_start > 0.0 or trim_end > 0.0:
+        cap = cv2.VideoCapture(str(src_video))
+        n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or info["nb_frames"])
+        cap.release()
+        eff_total = int(round(n_frames * max(1.0, slow_factor)))
+        start_f = max(0, int(round(trim_start * fps)))
+        end_f = max(start_f + 24, eff_total - int(round(trim_end * fps)))
+        vf_parts.append(f"trim=start_frame={start_f}:end_frame={end_f},setpts=PTS-STARTPTS")
+
+    if not vf_parts:
+        if src_video.resolve() != out_video.resolve():
+            shutil.copy2(src_video, out_video)
+        return
+
+    print(f"[Prep] Applying filters: {'; '.join(vf_parts)}")
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-i", str(src_video),
+        "-vf", ",".join(vf_parts),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", "medium",
+        "-movflags", "+faststart",
+    ]
+    cmd += (["-c:a", "copy"] if (keep_audio and info["has_audio"] and slow_factor <= 1.0 + 1e-3) else ["-an"])
+    cmd.append(str(out_video))
+    subprocess.check_call(cmd)
+
+
+def run_circular_crossfade(
+    src_video: Path,
+    out_video: Path,
+    overlap_sec: float = 1.0,
+    crf: int = 16,
+) -> None:
+    """Create a seamless circular loop by cosine-blending the tail overlap onto the head."""
+    info = probe_video(src_video)
+    fps = info["fps"]
+    w, h = info["width"], info["height"]
+    cap = cv2.VideoCapture(str(src_video))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or info["nb_frames"])
+    overlap = max(2, int(round(overlap_sec * fps)))
+    if total <= overlap * 2:
+        cap.release()
+        raise RuntimeError(f"Video too short ({total} frames) for {overlap_sec}s ({overlap} frames) circular crossfade")
+
+    loop_n = total - overlap
+    head_frames = []
+    for _ in range(overlap):
+        ok, f = cap.read()
+        if not ok:
+            break
+        head_frames.append(f)
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, loop_n)
+    tail_frames = []
+    for _ in range(overlap):
+        ok, f = cap.read()
+        if not ok:
+            break
+        tail_frames.append(f)
+
+    actual_overlap = min(len(head_frames), len(tail_frames))
+    print(f"[Crossfade] Blending {actual_overlap} overlap frames ({actual_overlap / fps:.2f}s) -> {loop_n} loop frames ({loop_n / fps:.2f}s)")
+
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-vcodec", "rawvideo",
+        "-s", f"{w}x{h}", "-pix_fmt", "bgr24", "-r", info["fps_str"],
+        "-i", "-",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", "medium",
+        "-profile:v", "high", "-level:v", "5.1",
+        "-movflags", "+faststart", "-an",
+        str(out_video),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        for i in range(actual_overlap):
+            w_head = 0.5 * (1.0 - math.cos(math.pi * (i + 0.5) / actual_overlap))
+            blended = cv2.addWeighted(tail_frames[i], 1.0 - w_head, head_frames[i], w_head, 0.0)
+            proc.stdin.write(blended.tobytes())
+
+        cap.set(cv2.CAP_PROP_POS_FRAMES, actual_overlap)
+        for _ in range(actual_overlap, loop_n):
+            ok, f = cap.read()
+            if not ok:
+                break
+            proc.stdin.write(f.tobytes())
+    finally:
+        cap.release()
+        proc.stdin.close()
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg crossfade failed with exit code {ret}")
+    print(f"[Crossfade] Wrote seamless loop to {out_video}")
 
 
 def run_upscale_4k(
@@ -370,8 +502,9 @@ def run_upscale_4k(
 
     model_dir = realesrgan_bin.parent / "models"
     info = probe_video(clean_video)
-    target_w, target_h = 3840, 2160
-    print(f"[Step 2] Upscaling {clean_video.name} -> {target_w}x{target_h} using {model_name} (x{scale})")
+    is_portrait = info["height"] > info["width"]
+    target_w, target_h = (2160, 3840) if is_portrait else (3840, 2160)
+    print(f"[Step 2] Upscaling {clean_video.name} -> {target_w}x{target_h} (portrait={is_portrait}) using {model_name} (x{scale})")
 
     work_dir = Path(tempfile.mkdtemp(prefix="esrgan_4k_", dir=str(clean_video.parent)))
     in_dir = work_dir / "in_frames"
@@ -468,11 +601,11 @@ def run_upscale_4k(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Clean corner watermark and upscale live wallpaper to 4K.")
-    parser.add_argument("--video", type=Path, default=Path("live wallpaper.mp4"))
-    parser.add_argument("--ref", type=Path, default=Path("酒鬼女神wallpaper.jpeg"))
-    parser.add_argument("--clean-out", type=Path, default=Path("live_wallpaper_clean_720p.mp4"))
-    parser.add_argument("--upscaled-out", type=Path, default=Path("live_wallpaper_4k.mp4"))
+    parser = argparse.ArgumentParser(description="Clean corner watermarks, prep seamless loops, and upscale live wallpapers to 4K.")
+    parser.add_argument("--video", type=Path, required=True, help="Input video path")
+    parser.add_argument("--ref", type=Path, default=None, help="Clean reference base image path (required unless --skip-clean)")
+    parser.add_argument("--clean-out", type=Path, default=Path("clean_720p.mp4"))
+    parser.add_argument("--upscaled-out", type=Path, default=Path("4K_wallpaper.mp4"))
     parser.add_argument(
         "--realesrgan",
         type=Path,
@@ -485,6 +618,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--scale", type=int, default=3, choices=[2, 3, 4])
     parser.add_argument("--patch-box", type=int, nargs=4, metavar=("X1", "Y1", "X2", "Y2"), default=None)
+    parser.add_argument("--slow-factor", type=float, default=1.0, help="Single-pass optical-flow slow-mo factor (e.g. 1.6 for 0.625x)")
+    parser.add_argument("--trim-start", type=float, default=0.0, help="Seconds to trim from the start")
+    parser.add_argument("--trim-end", type=float, default=0.0, help="Seconds to trim from the end")
+    parser.add_argument("--loop-crossfade", type=float, default=0.0, help="Seconds of circular cosine crossfade (e.g. 1.0)")
+    parser.add_argument("--keep-audio", action="store_true", help="Preserve audio track (default: strip audio)")
     parser.add_argument("--crf-clean", type=int, default=12)
     parser.add_argument("--crf-4k", type=int, default=16)
     parser.add_argument("--skip-clean", action="store_true")
@@ -495,27 +633,74 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    current_video = args.video
+
     if not args.skip_clean:
+        if args.ref is None:
+            raise ValueError("--ref is required unless --skip-clean is set")
         patch_box = tuple(args.patch_box) if args.patch_box else None
+        needs_prep = args.slow_factor > 1.0 + 1e-3 or args.trim_start > 0.0 or args.trim_end > 0.0
+        clean_target = args.clean_out.with_suffix(".pre_prep.mp4") if needs_prep else args.clean_out
         run_clean_base_patch(
-            video_path=args.video,
+            video_path=current_video,
             ref_path=args.ref,
-            out_path=args.clean_out,
+            out_path=clean_target,
             patch_box=patch_box,
             crf=args.crf_clean,
+            keep_audio=args.keep_audio,
         )
+        if needs_prep:
+            try:
+                run_slow_and_trim(
+                    src_video=clean_target,
+                    out_video=args.clean_out,
+                    slow_factor=args.slow_factor,
+                    trim_start=args.trim_start,
+                    trim_end=args.trim_end,
+                    crf=args.crf_clean,
+                    keep_audio=args.keep_audio,
+                )
+            finally:
+                clean_target.unlink(missing_ok=True)
+        current_video = args.clean_out
+    elif args.slow_factor > 1.0 + 1e-3 or args.trim_start > 0.0 or args.trim_end > 0.0:
+        run_slow_and_trim(
+            src_video=current_video,
+            out_video=args.clean_out,
+            slow_factor=args.slow_factor,
+            trim_start=args.trim_start,
+            trim_end=args.trim_end,
+            crf=args.crf_clean,
+            keep_audio=args.keep_audio,
+        )
+        current_video = args.clean_out
+
+    if args.loop_crossfade > 0.0 and args.skip_upscale:
+        out_cf = args.clean_out
+        if current_video.resolve() == out_cf.resolve():
+            tmp_cf = out_cf.with_suffix(".cf_tmp.mp4")
+            run_circular_crossfade(current_video, tmp_cf, overlap_sec=args.loop_crossfade, crf=args.crf_4k)
+            tmp_cf.replace(out_cf)
+        else:
+            run_circular_crossfade(current_video, out_cf, overlap_sec=args.loop_crossfade, crf=args.crf_4k)
+        current_video = out_cf
 
     if not args.skip_upscale:
-        src_for_upscale = args.video if args.skip_clean else args.clean_out
+        upscale_target = args.upscaled_out.with_suffix(".raw_4k.mp4") if args.loop_crossfade > 0.0 else args.upscaled_out
         run_upscale_4k(
-            clean_video=src_for_upscale,
-            upscaled_out=args.upscaled_out,
+            clean_video=current_video,
+            upscaled_out=upscale_target,
             realesrgan_bin=args.realesrgan,
             model_name=args.model,
             scale=args.scale,
             crf=args.crf_4k,
             keep_temp=args.keep_temp,
         )
+        if args.loop_crossfade > 0.0:
+            try:
+                run_circular_crossfade(upscale_target, args.upscaled_out, overlap_sec=args.loop_crossfade, crf=args.crf_4k)
+            finally:
+                upscale_target.unlink(missing_ok=True)
     return 0
 
 
