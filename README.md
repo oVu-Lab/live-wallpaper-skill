@@ -7,6 +7,19 @@ English | [简体中文](./README_CN.md)
 
 Turn any static illustration, anime artwork, or photograph into a **4K (3840×2160) seamless looping live wallpaper** — fully automated by an AI Agent Skill.
 
+<table>
+  <tr>
+    <th width="50%">Static Base Image</th>
+    <th width="50%">4K Seamless Live Output (Preview GIF)</th>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/demo_static.jpg" alt="Static Base Image" width="100%" /></td>
+    <td width="50%"><img src="assets/demo_live.gif" alt="4K Seamless Live Output" width="100%" /></td>
+  </tr>
+</table>
+
+<sub><i>Demo artwork credit: @xiriusmoon (Xirius猫ノ月) · Character: Femme Soûle. Used for non-commercial technical demo only; excluded from MIT License.</i></sub>
+
 ---
 
 ## Features

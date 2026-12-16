@@ -4,6 +4,19 @@
 
 将任意静态插画、二次元立绘或摄影壁纸，全自动制作为 **4K (3840×2160) 无缝循环动态壁纸** 的开源 Agent Skill。
 
+<table>
+  <tr>
+    <th width="50%">静态原始底图</th>
+    <th width="50%">4K 无缝循环成品（动图预览）</th>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/demo_static.jpg" alt="静态原始底图" width="100%" /></td>
+    <td width="50%"><img src="assets/demo_live.gif" alt="4K 无缝循环成品" width="100%" /></td>
+  </tr>
+</table>
+
+<sub><i>演示底图致谢：@xiriusmoon (Xirius猫ノ月) · 角色：Femme Soûle。仅作非商业技术演示，不包含在 MIT 协议授权范围内。</i></sub>
+
 整个流水线由 AI Agent 自动编排执行：
 1. **首尾帧闭环动效生成**：通过 `gflow-cli` 将静态底图同时作为首帧与尾帧，生成锁定机位、无运镜抖动的 720p 无缝循环视频。
 2. **智能角标水印检测与清理**：通过 `scripts/process_wallpaper.py`（OpenCV + FFmpeg）对比原图与生成视频四角，自动识别静态水印并以高斯羽化遮罩+边缘色彩匹配无痕修复；无水印时自动无损直通。

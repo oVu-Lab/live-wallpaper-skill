@@ -43,3 +43,8 @@ Wallpapers/
 *.jpg
 *.jpeg
 *.webp
+
+# README demo assets
+!assets/
+!assets/*.jpg
+!assets/*.gif
