@@ -1,21 +1,41 @@
 # live-wallpaper-skill
 
-将任意静态插画、二次元立绘或摄影壁纸，全自动制作为 **4K (3840×2160) 无缝循环动态壁纸** 的开源 Agent Skill。
+English | [简体中文](./README_CN.md)
 
-整个流水线由 AI Agent 自动编排执行：
-1. **首尾帧闭环动效生成**：通过 `gflow-cli` 将静态底图同时作为首帧与尾帧，生成锁定机位、无运镜抖动的 720p 无缝循环视频。
-2. **智能角标水印检测与清理**：通过 `scripts/process_wallpaper.py`（OpenCV + FFmpeg）对比原图与生成视频四角，自动识别静态水印并以高斯羽化遮罩+边缘色彩匹配无痕修复；无水印时自动无损直通。
-3. **4 倍超分至 4K**：优先调用 Google Colab T4 GPU 运行零依赖 PyTorch 脚本 `scripts/colab_upscale.py`（支持动漫 `realesr-animevideov3` 与写实 `realesrgan-x4plus`），本地工具可作兜底。
-4. **成片校验与清理**：自动用 `ffprobe` 校验 3840×2160 分辨率与编码完整性，清理临时文件并释放云端运行时。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-live--wallpaper-purple.svg)](./skills/live-wallpaper/SKILL.md)
+
+Turn any static illustration, anime artwork, or photograph into a **4K (3840×2160) seamless looping live wallpaper** — fully automated by an AI Agent Skill.
 
 ---
 
-## 目录结构
+## Features
+
+The `live-wallpaper` skill orchestrates a 4-stage end-to-end pipeline:
+
+1. **Locked-Camera 720p Loop Generation (`gflow-cli`)**
+   - Visually inspects the input artwork for animatable elements (eyes, hair, fabric, wings, water ripples, glowing particles).
+   - Locks the static image as both the **Start Frame** and **End Frame** to generate a seamless 720p loop (`flow_720p.mp4`) with zero camera pan or zoom.
+2. **Corner Watermark Detection & Color-Matched Repair (`scripts/process_wallpaper.py`)**
+   - Compares the four corners of the generated video against the clean reference image using OpenCV and FFmpeg.
+   - Automatically detects static corner watermarks and repairs them with a Gaussian-feathered mask and MAD-robust border color/luminance matching (`clean_720p.mp4`). If no watermark is present, streams are copied losslessly without touching animated corners.
+3. **4x AI Upscaling to 4K on Google Colab T4 (`scripts/colab_upscale.py`)**
+   - Uploads `clean_720p.mp4` and a zero-dependency pure PyTorch Real-ESRGAN runner (`scripts/colab_upscale.py`) to a Google Colab T4 GPU runtime.
+   - Supports `realesr-animevideov3` (anime/illustrations) and `realesrgan-x4plus` (photorealistic scenes), encoding the final `4K_wallpaper.mp4` at 3840×2160 (`libx264`, `yuv420p`, CRF 16).
+   - Falls back to local `realesrgan-ncnn-vulkan` when Colab quota is unavailable.
+4. **Verification & Automatic Cleanup**
+   - Verifies the 3840×2160 output stream with `ffprobe` for zero decode errors.
+   - Cleans up intermediate frames and temporary 720p files, and disconnects the Colab runtime to preserve GPU quota.
+
+---
+
+## Repository Structure
 
 ```text
 .
 ├── LICENSE
 ├── README.md
+├── README_CN.md
 ├── .gitignore
 └── skills/
     └── live-wallpaper/
@@ -27,107 +47,106 @@
 
 ---
 
-## 一键安装
+## Quick Install
 
-使用 `skills` CLI 将本 Skill 安装到你的 Agent 环境中：
+Install the skill directly into your AI coding agent environment via `skills`:
 
 ```bash
 npx skills add oVu-Lab/live-wallpaper-skill
 ```
 
-安装完成后，AI Agent 会自动发现 `live-wallpaper` 技能。
+Compatible with **Antigravity**, **Claude Code**, **Codex**, **Cursor**, and any agent supporting the open Agent Skills specification.
 
 ---
 
-## 前置环境与认证准备
+## Prerequisites & Auth
 
-在首次调用前，请确保本机已准备好以下依赖与授权：
+Before running the skill for the first time, ensure the following tools and credentials are ready on your host machine:
 
-### 1. 基础命令行工具与 Python 依赖
+### 1. System Tools & Python Dependencies
 
-- **FFmpeg / FFprobe**：
+- **FFmpeg / FFprobe**
   ```bash
   # macOS (Homebrew)
   brew install ffmpeg
   ```
-- **Python 3 图像处理依赖**（供本地去水印脚本 `scripts/process_wallpaper.py` 使用）：
+- **Python 3 image processing packages** (used by `scripts/process_wallpaper.py`):
   ```bash
   pip install opencv-python numpy
   ```
 
-### 2. 安装并登录 `gflow-cli`
+### 2. Install & Authenticate `gflow-cli`
 
-用于调用 Google Flow 生成首尾帧闭环动效视频：
+Install `gflow-cli` and complete sign-in so your terminal can generate 720p start/end-frame loops via Google Flow:
 
 ```bash
 uv tool install gflow-cli
 ```
 
-安装后按照 `gflow-cli` 指引完成账号登录，确保终端可直接生成 720p 视频。
+### 3. Google Colab OAuth2 / ADC Authorization
 
-### 3. Google Colab 云端 GPU 授权
+> **Important Gotcha**: Before running `colab` CLI commands for the first time, open Google Colab in your browser (`https://colab.research.google.com/`), sign in with your Google account, and accept the Terms of Service. Skipping this step causes CLI session creation to fail.
 
-云端 4K 超分需要通过 `colab` CLI 连接 Google Colab T4 GPU：
+Once accepted in the browser, verify your host CLI authorization:
 
-1. **首次使用必须在浏览器中打开 Colab 官网**（https://colab.research.google.com/ ），登录你的 Google 账号并接受服务条款。
-2. 回到终端运行以下命令完成会话检测与认证授权：
-   ```bash
-   colab sessions
-   ```
-   如果提示未认证，可改用 ADC 方式验证：
-   ```bash
-   colab --auth=adc sessions
-   ```
+```bash
+colab sessions
+```
 
----
+If prompted for authentication, fall back to Application Default Credentials (ADC):
 
-## 一句话调用 Skill
-
-将需要制作动态壁纸的静态图片（支持 `.png` / `.jpg` / `.jpeg` / `.webp`）放入工作目录后，直接向你的 AI Agent 发送一句话即可触发完整流程：
-
-```text
-使用 live-wallpaper 技能，把当前目录下的 <你的壁纸文件名> 制作为 4K 无缝循环动态壁纸。
+```bash
+colab --auth=adc sessions
 ```
 
 ---
 
-## 零配置超级 Prompt 模板
+## Usage
 
-如果你希望一次性给足控制参数（如指定画风模型、动效细节与自动校验），可以直接复制以下零配置 Prompt 模板发送给 Agent：
+### One-Liner
+
+Place your static image (`.png`, `.jpg`, `.jpeg`, or `.webp`) in your working directory and tell your agent:
 
 ```text
-请加载 live-wallpaper 技能，自动识别目标目录中的静态底图并全自动完成 4K 无缝循环动态壁纸制作：
+Use the live-wallpaper skill to turn ./wallpaper.png into a 4K seamless looping live wallpaper.
+```
 
-1. 先观察底图画面中的可动元素（如发丝、衣摆、眼眸闪烁、翅膀、水面波纹、光斑或漂浮粒子），生成 720p 首尾帧闭环动效 `flow_720p.mp4`（严格锁定机位、禁止云端超分）。
-   - 视频生成 Prompt 参考：
-     "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, subtle natural motion: <由你根据画面自动补充局部微动描述>."
-   - 抽帧自检 0s/2s/4s/6s 画面，若动效过弱则增强动作词重试一次。
-2. 运行 `scripts/process_wallpaper.py` 检测并清理四角静态水印，输出 `clean_720p.mp4`。
-3. 在宿主机权限下连接 Colab T4 GPU，上传 `clean_720p.mp4` 与 `scripts/colab_upscale.py` 执行 4 倍超分（动漫/插画用 `realesr-animevideov3`，写实摄影用 `realesrgan-x4plus`），导出 `4K_wallpaper.mp4` 并拉回原目录。
-4. 用 `ffprobe` 校验成片为 3840x2160 且无解码错误，清理临时帧与中间视频，并释放 Colab 运行时。
+### Zero-Config Super Prompt
+
+Copy and paste this prompt directly to your AI Agent for full end-to-end execution with explicit quality checks and host-mode `colab` handling:
+
+```text
+Load the live-wallpaper skill, detect the static base image in the target directory, and run the full 4K seamless looping live wallpaper pipeline:
+
+1. Visually inspect the artwork for animatable elements (hair strands, clothing hem, blinking eyes, wings, water ripples, floating particles, or ambient light) and generate a 720p start/end-frame locked loop `flow_720p.mp4` via `gflow-cli` (disable cloud upscaling).
+   - Prompt template:
+     "Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, subtle natural motion: <fill in specific local micro-motions based on the image>."
+   - Extract frames at 0s/2s/4s/6s to verify motion; if the subject is completely static, strengthen motion keywords and retry once.
+2. Run `scripts/process_wallpaper.py --skip-upscale` to detect and repair any static corner watermark, exporting `clean_720p.mp4`.
+3. Execute all `colab` CLI commands with host permissions (never inside a sandbox). Connect to a Colab T4 GPU runtime, upload `clean_720p.mp4` and `scripts/colab_upscale.py` to `/content/`, and run 4x upscaling (`realesr-animevideov3` for anime/illustrations or `realesrgan-x4plus` for photos) with a >600s exec timeout, then pull `4K_wallpaper.mp4` back to the image directory.
+4. Validate `4K_wallpaper.mp4` at 3840x2160 with `ffprobe`, remove temporary frames and intermediate 720p videos, and release the Colab runtime.
 ```
 
 ---
 
-## macOS 无损转 `.mov` 上屏说明
+## macOS Setup
 
-部分 macOS 动态壁纸工具或系统屏保组件偏好 `.mov` 容器格式。你可以直接用 `ffmpeg` 将生成的 `4K_wallpaper.mp4` **无损重封装** 为 `.mov`（零画质损失，瞬间完成）：
+To use your generated `4K_wallpaper.mp4` as a desktop wallpaper on macOS, remux it losslessly into a `.mov` container in one second:
 
 ```bash
 ffmpeg -i 4K_wallpaper.mp4 -c copy -movflags +faststart 4K_wallpaper.mov
 ```
 
-如果你的动态壁纸工具需要 HEVC / ProRes 等特定编码的 `.mov`，也可以使用硬件加速无损感转码：
+If your wallpaper app prefers hardware-encoded HEVC `.mov`:
 
 ```bash
-# macOS VideoToolbox 硬件编码 HEVC .mov（高画质低占用）
 ffmpeg -i 4K_wallpaper.mp4 -c:v hevc_videotoolbox -q:v 65 -tag:v hvc1 -movflags +faststart -an 4K_wallpaper.mov
 ```
 
-转换完成后，将 `4K_wallpaper.mov` 导入 macOS 动态壁纸应用（如 Aerial / Wallpaper Engine / iWall 等）或设为自定义动态桌面即可上屏使用。
+Load `4K_wallpaper.mov` (or `4K_wallpaper.mp4`) into lightweight macOS live wallpaper tools such as **LiveWall** or **VideoPaper** to set it on your desktop.
 
 ---
 
 ## License
 
-本项目基于 [MIT License](./LICENSE) 开源。
+Released under the [MIT License](./LICENSE).
