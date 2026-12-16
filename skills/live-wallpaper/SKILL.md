@@ -8,14 +8,16 @@ description: Automatically turn a static image into a 4K seamless looping live w
 Detect the base image (`.png`/`.jpg`/`.jpeg`/`.webp`) in the target directory and run the following steps sequentially, reporting brief progress after each step:
 
 ## 1. Generate 720p Looping Motion (`gflow-cli`)
-- Visually inspect the base image for animatable elements (eyes, wings, hair strands, fabric hem, particles/lighting).
-- Set the base image as both Start Frame and End Frame, forcing native 720p output as `flow_720p.mp4` (disable cloud upscaling). Prefer `--model omni-1.2-flash --resolution 720p` over `veo-lite` for detailed anime linework and faces to avoid distortion.
+- Visually inspect the base image for animatable elements (eyes, wings, hair strands, fabric hem, liquids, particles/lighting).
+- Set the base image as both Start Frame and End Frame, forcing native 720p output as `flow_720p.mp4` (disable cloud upscaling). **Always use `--model omni-1.2-flash --resolution 720p --duration 8`** (never use `veo-lite`, which causes severe eye/face/pixel artifacts; 8s duration prevents rushed motion).
 - Prompt template:
-  `Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, subtle natural motion: <insert specific local micro-motion details>.`
-- **Artifact Prevention Rules**:
-  - **Protect small/stylized/occluded eyes**: Never force `eye blinking` on small, asymmetric, or hair-occluded anime eyes; low-res pupils melt when reopening. Instead, append: `Keep face, eyes, and expression completely steady and crisp without blinking or morphing.`
-  - **Keep the face clear of foreground particles**: Avoid loose petals, feathers, or particles crossing the foreground/face, which smear into pixel artifacts at 720p. Confine motion to hair tips, fabric hems, contained liquids, and ambient lighting.
-- **Defect & Motion Self-Check**: Extract frames every 1s (0s to end) and inspect both full frames and a zoomed crop of the face/eyes. Verify visible motion AND zero eye/face melting or stray pixel smears over the face before proceeding; if any artifact or zero motion appears, adjust the prompt/model and retry once.
+  `Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, rich lively natural motion: <insert vivid local motion details>.`
+- **Omni Motion & Artifact Prevention Rules**:
+  - **Avoid overly conservative dampeners on Omni**: `omni-1.2-flash` tends to freeze secondary elements if over-dampened. Use active, vivid motion verbs (`flowing`, `swaying gracefully`, `flapping wings`, `abundant petals drifting`) for hair, clothing, creatures, and background particles—avoid stacking weak modifiers like `very slow`, `faint`, or `a few`.
+  - **Clean eye blinking**: Always include `gentle natural eye blinking preserving exact eye shape and iris details` (with `omni-1.2-flash`, avoid `veo-lite` which melts eyes on reopen).
+  - **Keep particles away from the face**: Prompt `abundant petals/feathers drifting smoothly across the background and outer edges away from the character's face` so foreground particles do not smear across facial features.
+  - **Avoid frantic liquid spinning**: For wine or drinks in glasses/bottles, prompt `gentle natural liquid rippling` instead of `swirling`.
+- **Multi-Region QA Self-Check**: Extract frames every 1s (0s to end) and inspect: (1) a zoomed crop of the face/eyes to confirm blinking recovers cleanly without pupil melting or pixel smears, (2) crops of liquids/key props for natural, non-frantic motion, and (3) full frames for lively peripheral/creature/fabric movement and locked camera. If any defect or overly static region appears, adjust the prompt and retry before 4K upscaling.
 
 ## 2. Watermark Detection & Removal (`scripts/process_wallpaper.py`)
 - Run `scripts/process_wallpaper.py` (with `--skip-upscale`) to compare the four corners of `flow_720p.mp4` against the base image:
