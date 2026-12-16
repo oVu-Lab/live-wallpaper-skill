@@ -9,10 +9,13 @@ Detect the base image (`.png`/`.jpg`/`.jpeg`/`.webp`) in the target directory an
 
 ## 1. Generate 720p Looping Motion (`gflow-cli`)
 - Visually inspect the base image for animatable elements (eyes, wings, hair strands, fabric hem, particles/lighting).
-- Set the base image as both Start Frame and End Frame, forcing native 720p output as `flow_720p.mp4` (disable cloud upscaling).
+- Set the base image as both Start Frame and End Frame, forcing native 720p output as `flow_720p.mp4` (disable cloud upscaling). Prefer `--model omni-1.2-flash --resolution 720p` over `veo-lite` for detailed anime linework and faces to avoid distortion.
 - Prompt template:
   `Strictly locked-off static camera, zero camera movement, zero pan, zero zoom. Seamless looping live wallpaper animation preserving the exact artwork, subtle natural motion: <insert specific local micro-motion details>.`
-- Self-check: extract frames at 0s/2s/4s/6s and compare; if the subject is completely static, strengthen motion keywords and retry once.
+- **Artifact Prevention Rules**:
+  - **Protect small/stylized/occluded eyes**: Never force `eye blinking` on small, asymmetric, or hair-occluded anime eyes; low-res pupils melt when reopening. Instead, append: `Keep face, eyes, and expression completely steady and crisp without blinking or morphing.`
+  - **Keep the face clear of foreground particles**: Avoid loose petals, feathers, or particles crossing the foreground/face, which smear into pixel artifacts at 720p. Confine motion to hair tips, fabric hems, contained liquids, and ambient lighting.
+- **Defect & Motion Self-Check**: Extract frames every 1s (0s to end) and inspect both full frames and a zoomed crop of the face/eyes. Verify visible motion AND zero eye/face melting or stray pixel smears over the face before proceeding; if any artifact or zero motion appears, adjust the prompt/model and retry once.
 
 ## 2. Watermark Detection & Removal (`scripts/process_wallpaper.py`)
 - Run `scripts/process_wallpaper.py` (with `--skip-upscale`) to compare the four corners of `flow_720p.mp4` against the base image:
